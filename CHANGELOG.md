@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.11.1] – 2026-12-27
+
 ### Fixed
 
 - A report job could stay pending until the next conversion, with no error and no log line, if the single cron event that should have processed it was lost. A new hourly event, `kntnt_ad_attr_recover_queue`, processes jobs that are ready when no queue run is due, and logs a warning when it does. The event is recreated if it disappears.
