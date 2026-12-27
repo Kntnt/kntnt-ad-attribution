@@ -213,6 +213,8 @@ kntnt-ad-attribution/
 │       ├── test-internal-traffic.sh
 │       ├── test-migration.sh
 │       ├── test-query-forwarding.sh
+│       ├── test-queue-recovery.sh
+│       ├── test-queue-scheduling.sh
 │       ├── test-recorded-conversions.sh
 │       └── test-rest-api.sh
 ```
@@ -331,13 +333,17 @@ Stateless data manipulation class. Tests cover:
 - **`fail()`** — increments attempts, retries when < MAX_ATTEMPTS, marks 'failed' at max, stores error message.
 - **`cleanup()`** — deletes old done/failed jobs.
 - **`get_status()`** — counts per status, last error message.
+- **`count_ready()`** — counts pending jobs whose `retry_after` and `not_before` have passed.
+- **`get_next_retry_time()`** — null without pending jobs, takes the later of `retry_after` and `not_before` per job, includes jobs that are ready already.
 
 ---
 
 #### Queue_Processor (`QueueProcessorTest.php`)
 
-- **`process()`** — no reporters returns early, dispatches to correct reporter, unknown reporter fails job, exception handling, completion/failure, re-scheduling.
-- **`schedule()`** — calls `wp_schedule_single_event`, skips if already scheduled.
+- **`process()`** — no reporters returns early, dispatches to correct reporter, unknown reporter fails job, exception handling, completion/failure, re-scheduling at once or when the next job is ready.
+- **`schedule()`** — calls `wp_schedule_single_event`, skips if a run is already due, replaces a later run, logs a warning when WordPress refuses the event.
+- **`recover()`** — processes ready jobs and logs a warning when no run is scheduled or the scheduled run is still ahead; leaves the queue to a run that is due; does nothing without ready jobs; stays silent without reporters.
+- **`ensure_recovery_scheduled()`** — schedules the hourly event when it is missing, leaves an existing one alone.
 
 ---
 
@@ -719,6 +725,26 @@ Uses the probe capturer (`google_ads=gclid`, and for the shared-gbraid case also
 
 ---
 
+#### `test-queue-recovery.sh` — Queue Recovery
+
+Uses the probe reporter and logging, and inserts jobs directly.
+
+- After the whole `cron` option is deleted, the next request recreates the recovery event, and no queue run is scheduled.
+- `kntnt_ad_attr_recover_queue` processes the ready jobs, a new one and a retry, and leaves jobs with a future `not_before` or `retry_after` pending.
+- The recovery is logged as a warning with the number of jobs. A run without ready jobs logs nothing.
+
+---
+
+#### `test-queue-scheduling.sh` — Queue Scheduling
+
+Uses the probe reporter, inserts jobs directly, and holds WordPress's cron lock so that no background run interferes.
+
+- A retry whose `not_before` has passed gets its next run at `retry_after`, not at once.
+- A job that is ready earlier moves the scheduled run forward.
+- With eleven ready jobs and a waiting retry, one run processes ten jobs, the next run is due at once and processes the last, and the retry stays pending.
+
+---
+
 #### `test-cookie-limits.sh` — Cookie Capacity
 
 - 50 hashes can be stored in a single cookie.
@@ -988,8 +1014,8 @@ curl ... | grep -i '^set-cookie:' || true
 | Click_Lookup | ~5 | click-ids, conversion-attribution, deduplication, deferred-consent, rest-api |
 | Conversion_Store | ~6 | recorded-conversions |
 | Table | ~1 | all |
-| Queue | ~14 | cron-cleanup, recorded-conversions |
-| Queue_Processor | ~8 | conversion-attribution |
+| Queue | ~15 | cron-cleanup, queue-recovery, queue-scheduling, recorded-conversions |
+| Queue_Processor | ~19 | conversion-attribution, queue-recovery, queue-scheduling |
 | Cron | ~12 | cron-cleanup |
 | Migrator | ~5 | migration |
 | Rest_Endpoint | ~16 | rest-api, deferred-consent |
@@ -1002,4 +1028,4 @@ curl ... | grep -i '^set-cookie:' || true
 | Plugin | ~6 | activation |
 | pending-consent.js | ~29 | — |
 | admin.js | ~10 | — |
-| **Totals** | **~382 PHP + 39 JS** | **19 suites** |
+| **Totals** | **~394 PHP + 39 JS** | **21 suites** |

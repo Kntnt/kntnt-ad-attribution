@@ -18,7 +18,7 @@ All machine-readable names use `kntnt-ad-attr` (hyphens) / `kntnt_ad_attr` (unde
 | Capability | `kntnt_ad_attr` |
 | DB version option | `kntnt_ad_attr_version` |
 | Settings option | `kntnt_ad_attr_settings` |
-| Cron hooks | `kntnt_ad_attr_daily_cleanup`, `kntnt_ad_attr_process_queue` |
+| Cron hooks | `kntnt_ad_attr_daily_cleanup`, `kntnt_ad_attr_process_queue`, `kntnt_ad_attr_recover_queue` |
 | REST namespace | `kntnt-ad-attribution/v1` |
 | REST CPT base | `kntnt-ad-attr-urls` |
 | All filters/actions | `kntnt_ad_attr_*` |
@@ -55,7 +55,7 @@ All machine-readable names use `kntnt-ad-attr` (hyphens) / `kntnt_ad_attr` (unde
 
 - `install.php` — activation: grants `kntnt_ad_attr` capability to admin/editor, runs Migrator, registers CPT, flushes rewrite rules, schedules daily cron, creates log directory (`wp-content/uploads/kntnt-ad-attribution/`) with `.htaccess` protection.
 - `uninstall.php` — complete data removal. Runs outside the plugin's namespace (no autoloader available), uses raw `$wpdb` queries. Drops all four custom tables, deletes CPT posts, removes capability from all roles, clears options (including `kntnt_ad_attr_settings`)/transients/cron, removes log directory.
-- `Plugin::deactivate()` — clears cron (`kntnt_ad_attr_daily_cleanup` and `kntnt_ad_attr_process_queue`), transients, and rewrite rules. Preserves data.
+- `Plugin::deactivate()` — clears cron (`kntnt_ad_attr_daily_cleanup`, `kntnt_ad_attr_process_queue` and `kntnt_ad_attr_recover_queue`), transients, and rewrite rules. Preserves data.
 
 **Migrator pattern:** Version-based migrations in `migrations/X.Y.Z.php`. Each file returns `function(\wpdb $wpdb): void`. Migrator compares `kntnt_ad_attr_version` option with the plugin header version on `plugins_loaded` and runs pending files in order.
 
@@ -71,7 +71,9 @@ All machine-readable names use `kntnt-ad-attr` (hyphens) / `kntnt_ad_attr` (unde
 
 **Conversion list (v1.10.0):** `Conversion_List_Table(Queue, date_start, date_end)`, rendered by `Admin_Page::render_conversions()` below the CSV export on the main (publish) view, lists one row per `conversion_ref`, newest first, for conversions with an attributed click in the page's date range (on `clicked_at`, like the main view), 20 per page with its own page argument `conversions_paged`. Per-click columns (tracking URL as source / medium / campaign, click time, content, term, weight, test) show one line per attributed click; Report Jobs shows `Queue::count_jobs_for_conversions()`. Row and bulk actions `conversion_delete`, `conversion_mark_test`, `conversion_unmark_test` (the `Conversion_Action` enum, with label and notice key; selection `conversion[]`; nonces `{action}_{ref}` and `bulk-conversions`; `Plugin::authorize()`) go to `Admin_Page::handle_conversion_action()`, which keeps to nonces, capability, the action and its notice and leaves the SQL to `Conversion_Store` (`count()`, `sharing_clicks()`, `delete()`, `flag_clicks_as_test()`): Delete removes the conversion's rows and keeps its clicks; Mark/Unmark set `clicks.is_test` on its attributed clicks (so the single exclusion in `Campaign_List_Table::build_from_where()` drops or restores them; other conversions on the same click follow, so Mark/Unmark affect, and the notice counts, every conversion on those clicks). Delete and Mark also call `Queue::delete_unfinished_for_conversions()` for the affected conversions (pending and failed deleted, processing counted and reported in a warning notice, done untouched). See `docs/admin-ui.md` "Conversions".
 
-**Deferred queue processing (v1.9.0):** Jobs can specify a `not_before` Unix timestamp via `Queue::enqueue()`. The `dequeue()` method filters out jobs where `not_before` is in the future (NULL = immediately eligible). "Run Now" bypasses `not_before`. The `last_attempt_at` column tracks when each job was last processed, displayed in the admin queue table. `get_next_retry_time()` considers both `retry_after` and `not_before` to schedule the next cron run.
+**Deferred queue processing (v1.9.0):** Jobs can specify a `not_before` Unix timestamp via `Queue::enqueue()`. The `dequeue()` method filters out jobs where `not_before` is in the future (NULL = immediately eligible). "Run Now" bypasses `not_before`. The `last_attempt_at` column tracks when each job was last processed, displayed in the admin queue table. `get_next_retry_time()` returns when the first pending job is ready (the later of its `retry_after` and `not_before`), in the past if one is ready now (v1.11.1). `schedule_at()` keeps a run that is due at or before the wanted time and replaces a later one. The Google Ads add-on also schedules `kntnt_ad_attr_process_queue` itself, when it resets failed jobs.
+
+**Queue recovery (v1.11.1):** `Queue_Processor::recover()`, on the hourly `kntnt_ad_attr_recover_queue` event, processes ready jobs (`Queue::count_ready()`, same condition as `dequeue()`) when no `kntnt_ad_attr_process_queue` event is due, and logs a warning. It calls `process()` directly rather than scheduling, returns silently without reporters, and leaves `processing` jobs alone (risk of sending twice). The event is scheduled on `init` by `ensure_recovery_scheduled()`, not in `install.php`, so updated sites get it and a lost one is recreated.
 
 **Click ID structured format (v1.9.0):** Reporters receive click IDs as structured arrays `['id' => string, 'captured_at' => int]` per platform instead of bare click ID strings. This is a breaking change for consumers of the `kntnt_ad_attr_conversion_reporters` filter that access click IDs.
 
@@ -111,9 +113,9 @@ The test suite has three levels. See `docs/testing-strategy.md` for full details
 
 | Level | Framework | Tests | What it covers |
 |-------|-----------|-------|----------------|
-| PHP unit | Pest + Brain Monkey + Mockery | 382 | Individual class methods in isolation |
+| PHP unit | Pest + Brain Monkey + Mockery | 394 | Individual class methods in isolation |
 | JS unit | Vitest + happy-dom | 39 | `pending-consent.js` and `admin.js` |
-| Integration | Bash + curl + WordPress Playground | 19 suites | End-to-end flows: click, click IDs, counting rules, internal traffic and test mode, conversion, recorded-conversion actions, deferred consent, admin, REST, cron |
+| Integration | Bash + curl + WordPress Playground | 21 suites | End-to-end flows: click, click IDs, counting rules, internal traffic and test mode, conversion, recorded-conversion actions, deferred consent, admin, REST, cron, queue recovery and scheduling |
 
 ### Running tests
 

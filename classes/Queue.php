@@ -23,6 +23,17 @@ namespace Kntnt\Ad_Attribution;
 final class Queue {
 
 	/**
+	 * SQL condition for a job that is ready to be processed: pending, with
+	 * neither retry_after nor not_before in the future.
+	 *
+	 * @var string
+	 * @since 1.11.1
+	 */
+	private const READY_CONDITION = "status = 'pending'
+			   AND (retry_after IS NULL OR retry_after <= UTC_TIMESTAMP())
+			   AND (not_before IS NULL OR not_before <= UTC_TIMESTAMP())";
+
+	/**
 	 * Settings instance for retry defaults.
 	 *
 	 * @var Settings
@@ -100,13 +111,12 @@ final class Queue {
 		global $wpdb;
 
 		$table = Table::Queue->prefixed();
+		$ready = self::READY_CONDITION;
 
 		$rows = $wpdb->get_results( $wpdb->prepare(
 			"SELECT id, reporter, payload, attempts, not_before, attempts_per_round, retry_delay, max_rounds, round_delay
 			 FROM {$table}
-			 WHERE status = 'pending'
-			   AND (retry_after IS NULL OR retry_after <= UTC_TIMESTAMP())
-			   AND (not_before IS NULL OR not_before <= UTC_TIMESTAMP())
+			 WHERE {$ready}
 			 ORDER BY retry_after ASC, created_at ASC
 			 LIMIT %d",
 			$limit,
@@ -139,6 +149,21 @@ final class Queue {
 		}
 
 		return $rows;
+	}
+
+	/**
+	 * Counts the jobs that are ready to be processed now.
+	 *
+	 * @return int Number of jobs dequeue() would return without its limit.
+	 * @since 1.11.1
+	 */
+	public function count_ready(): int {
+		global $wpdb;
+
+		$table = Table::Queue->prefixed();
+		$ready = self::READY_CONDITION;
+
+		return (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$table} WHERE {$ready}" );
 	}
 
 	/**
@@ -373,33 +398,33 @@ final class Queue {
 	}
 
 	/**
-	 * Returns the earliest future eligibility timestamp among pending jobs.
+	 * Returns the time when the first pending job is ready to be processed.
 	 *
-	 * Considers both retry_after and not_before to find the soonest time
-	 * when a currently-ineligible pending job becomes eligible.
+	 * A job is ready when both its retry_after and its not_before have passed,
+	 * so the later of the two counts. Jobs that are ready already are included,
+	 * which puts the result in the past if there are any.
 	 *
-	 * @return int|null Unix timestamp of the next eligible job, or null if none.
+	 * @return int|null Unix timestamp, in the past if a job is ready now, or null if no job is pending.
 	 * @since 1.8.0
+	 * @since 1.11.1 Uses the later of retry_after and not_before, and includes jobs that are ready already.
 	 */
 	public function get_next_retry_time(): ?int {
 		global $wpdb;
 
 		$table = Table::Queue->prefixed();
 
+		// GREATEST() is NULL if any argument is, so a missing time falls back
+		// to created_at, which never delays the job.
 		$result = $wpdb->get_var(
-			"SELECT MIN(LEAST(
-			    COALESCE(retry_after, '9999-12-31 23:59:59'),
-			    COALESCE(not_before, '9999-12-31 23:59:59')
+			"SELECT MIN(GREATEST(
+			    COALESCE(retry_after, created_at),
+			    COALESCE(not_before, created_at)
 			 ))
 			 FROM {$table}
-			 WHERE status = 'pending'
-			   AND (
-			     (retry_after IS NOT NULL AND retry_after > UTC_TIMESTAMP())
-			     OR (not_before IS NOT NULL AND not_before > UTC_TIMESTAMP())
-			   )",
+			 WHERE status = 'pending'",
 		);
 
-		if ( $result === null || $result === '9999-12-31 23:59:59' ) {
+		if ( $result === null ) {
 			return null;
 		}
 

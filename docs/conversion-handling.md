@@ -163,6 +163,24 @@ Queue jobs are processed by `Queue_Processor::process()`, triggered by the `kntn
 3. For each job, finds the matching reporter by `$item->reporter` key and calls its `process` callback with the decoded payload.
 4. On success (`true`): marks the job as `done`, increments attempts, sets `last_attempt_at`. Note: `true` means "this job is complete — do not retry". Reporters should return `true` both for successful uploads and for **permanent failures** that will never succeed on retry (e.g. the external service rejected the data as a duplicate or invalid). The queue has no "abandoned" status, so permanent failures are recorded as `done`.
 5. On failure (`false` or exception): increments the attempt counter, sets `last_attempt_at`. Retry logic is configurable per job via `attempts_per_round`, `retry_delay`, `max_rounds`, and `round_delay` (with global defaults from `Settings`). When all rounds are exhausted, the job is marked as `failed` with the error message. Otherwise, it returns to `pending` with a `retry_after` timestamp. Reporters should return `false` only for **transient/retryable** failures (e.g. network timeout, rate limit, temporary API error).
-6. If pending jobs remain after processing, schedules another cron run. Smart scheduling considers both `retry_after` and `not_before` to determine the optimal time.
+6. If pending jobs remain after processing, schedules another cron run for the time when the first of them is ready: at once if one is ready already, as when more than 10 were, otherwise at the later of its `retry_after` and `not_before`.
+
+A run that is needed earlier than the one already scheduled, for example for a new conversion, replaces it. That run then schedules the next one for the jobs that remain.
+
+If WordPress refuses to schedule a run, a warning is written through `Logger` (prefix `CORE`).
 
 Individual jobs can be run immediately via `Queue_Processor::process_single()` or deleted via `Queue::delete()`, both accessible from the admin queue management UI.
+
+### Queue Recovery
+
+Each queue run depends on one single cron event, and the runs form a chain: `Conversion_Handler` schedules the first and every run schedules the next. WordPress keeps all events in one option, `cron`, which is read, changed and written back as a whole, so an event can be lost. The chain also breaks if the event fires while no reporter is registered, since `process()` then returns at once. Ready jobs would then wait for the next conversion.
+
+`Queue_Processor::recover()`, triggered every hour by the `kntnt_ad_attr_recover_queue` cron hook, closes that gap:
+
+1. If no reporter is registered, it returns without logging.
+2. If a `kntnt_ad_attr_process_queue` event is due, it returns, since that run will process the jobs. An event further ahead does not count.
+3. If `Queue::count_ready()` finds jobs that are ready, by the same condition as `dequeue()`, it logs a warning with their number and calls `process()` directly. It does not schedule an event, which could be lost the same way.
+
+Jobs whose `retry_after` or `not_before` lies in the future are left alone. So are jobs in `processing`: PHP may have stopped after the report was sent, and processing them again could send it twice.
+
+`Queue_Processor::ensure_recovery_scheduled()` runs on `init` and schedules the hourly event if it is missing. Sites updated from an earlier version therefore get it without reactivation, and a lost event is recreated. Recovery does not help if WP-Cron does not run at all.

@@ -5,7 +5,7 @@
 - Add capability `kntnt_ad_attr` to the Administrator and Editor roles.
 - Run migration (creates the table if it does not exist).
 - Register rewrite rules and flush.
-- Schedule the daily cron job.
+- Schedule the daily cron job. (The hourly queue recovery job is scheduled on `init`, see [Hourly Queue Recovery](#hourly-queue-recovery).)
 - Create log directory (`wp-content/uploads/kntnt-ad-attribution/`) with `.htaccess` protection.
 
 ## Deactivation
@@ -14,7 +14,7 @@ Transient resources are unregistered. Persistent data is preserved.
 
 **Removed:**
 
-- WP-Cron jobs: `kntnt_ad_attr_daily_cleanup` and `kntnt_ad_attr_process_queue`
+- WP-Cron jobs: `kntnt_ad_attr_daily_cleanup`, `kntnt_ad_attr_process_queue` and `kntnt_ad_attr_recover_queue`
 - Rewrite rules (`flush_rewrite_rules`)
 - Transients
 
@@ -34,7 +34,7 @@ Complete removal of all data:
 - Delete all posts with post type `kntnt_ad_attr_url` and associated meta.
 - Delete options: `kntnt_ad_attr_version`, `kntnt_ad_attr_settings`.
 - Delete any transients.
-- Clear cron hooks: `kntnt_ad_attr_daily_cleanup`, `kntnt_ad_attr_process_queue`.
+- Clear cron hooks: `kntnt_ad_attr_daily_cleanup`, `kntnt_ad_attr_process_queue`, `kntnt_ad_attr_recover_queue`.
 - Remove log directory (`wp-content/uploads/kntnt-ad-attribution/`).
 
 ## Migration
@@ -75,6 +75,12 @@ Hook: `kntnt_ad_attr_daily_cleanup`. Performs:
 6. Cleans up queue jobs: `done` older than 30 days, `failed` older than 90 days from `kntnt_ad_attr_queue`.
 
 Diagnostic output is written to the shared log file via `Logger`.
+
+## Hourly Queue Recovery
+
+Hook: `kntnt_ad_attr_recover_queue`. Processes report jobs that are ready when no queue run is due, and logs a warning when it does (see [Queue Recovery](conversion-handling.md#queue-recovery)).
+
+The event is not scheduled on activation but on `init`, by `Queue_Processor::ensure_recovery_scheduled()`, whenever it is missing. Sites updated from an earlier version get it without reactivation, and it is recreated if it is lost.
 
 ## Warning on Target Page Deletion
 

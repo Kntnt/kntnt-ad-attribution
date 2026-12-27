@@ -435,8 +435,11 @@ final class Plugin {
 		// Register cron callbacks and target-trash warning.
 		$this->cron->register();
 
-		// Register queue processor cron callback.
-		add_action( 'kntnt_ad_attr_process_queue', [ $this->queue_processor, 'process' ] );
+		// Register queue processor cron callbacks, and keep the hourly recovery
+		// run scheduled.
+		add_action( Queue_Processor::PROCESS_HOOK, [ $this->queue_processor, 'process' ] );
+		add_action( Queue_Processor::RECOVERY_HOOK, [ $this->queue_processor, 'recover' ] );
+		add_action( 'init', [ $this->queue_processor, 'ensure_recovery_scheduled' ] );
 
 		// Register bot detection filters and robots.txt rule.
 		$this->bot_detector->register();
@@ -559,7 +562,8 @@ final class Plugin {
 
 		// Remove scheduled cron jobs.
 		wp_clear_scheduled_hook( 'kntnt_ad_attr_daily_cleanup' );
-		wp_clear_scheduled_hook( 'kntnt_ad_attr_process_queue' );
+		wp_clear_scheduled_hook( Queue_Processor::PROCESS_HOOK );
+		wp_clear_scheduled_hook( Queue_Processor::RECOVERY_HOOK );
 
 		// Remove plugin transients.
 		global $wpdb;

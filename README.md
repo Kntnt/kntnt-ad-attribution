@@ -942,11 +942,13 @@ Requires `git`, `zip` and `msgfmt` (GNU gettext).
 
 **Data model:** Tracking URLs are stored as a custom post type `kntnt_ad_attr_url` (with meta `_hash`, `_target_post_id`, `_utm_source`, `_utm_medium`, `_utm_campaign`). Individual clicks are stored in `{prefix}kntnt_ad_attr_clicks` with per-click UTM fields and a test flag (`is_test`, v1.10.0); a conversion is a test if it links to a test click, and the campaign list, its totals and the CSV export leave test clicks and their conversions out. Conversions are stored in `{prefix}kntnt_ad_attr_conversions` linked to specific clicks via `click_id`, with fractional attribution values; the rows of one conversion share a `conversion_ref` (v1.10.0, a UUID), which the report jobs enqueued for it carry too. Platform-specific click IDs are stored per click in `{prefix}kntnt_ad_attr_click_ids` with composite PK `(click_id, platform)`, where `click_id` is the click row's ID, and an index on `(platform, value)` for looking up whether a click ID was already recorded for a tracking URL; they are deleted together with their click rows. Async report jobs are stored in `{prefix}kntnt_ad_attr_queue` with auto-increment PK and status-based processing.
 
-**Lifecycle:** On activation, the plugin grants capabilities, runs migrations, registers rewrite rules, schedules cron, and creates the log directory (`wp-content/uploads/kntnt-ad-attribution/`) with `.htaccess` protection. On deactivation, it clears cron, transients, and rewrite rules but preserves all data. On uninstallation, it performs complete data removal — dropping all custom tables, deleting CPT posts, removing capabilities, clearing options (including `kntnt_ad_attr_settings`), and removing the log directory.
+**Lifecycle:** On activation, the plugin grants capabilities, runs migrations, registers rewrite rules, schedules the daily cron job, and creates the log directory (`wp-content/uploads/kntnt-ad-attribution/`) with `.htaccess` protection. The hourly queue recovery job is scheduled on `init` whenever it is missing. On deactivation, it clears cron, transients, and rewrite rules but preserves all data. On uninstallation, it performs complete data removal — dropping all custom tables, deleting CPT posts, removing capabilities, clearing options (including `kntnt_ad_attr_settings`), and removing the log directory.
 
 **Migrator pattern:** Version-based migrations in `migrations/X.Y.Z.php`. Each file returns `function(\wpdb $wpdb): void`. The Migrator compares `kntnt_ad_attr_version` option with the plugin header version on `plugins_loaded` and runs pending files in order.
 
 **Daily cron job** (`kntnt_ad_attr_daily_cleanup`) performs six cleanup tasks: deleting expired click records and their linked conversions, removing orphaned conversions, cleaning up records for deleted tracking URLs, detecting tracking URLs whose target pages no longer exist (setting them to draft with an admin notice), deleting the click IDs of deleted clicks, and purging completed/failed queue jobs. Diagnostic output is written to the shared log file via `Logger`.
+
+**Hourly queue recovery** (`kntnt_ad_attr_recover_queue`) processes report jobs that are ready when no queue run is due, for example because the single `kntnt_ad_attr_process_queue` event was lost, and logs a warning when it does. It cannot help if WP-Cron does not run at all. Jobs stuck in `processing` are left alone, because they may already have been sent.
 
 ### File Structure
 
@@ -1042,7 +1044,7 @@ All machine-readable names use `kntnt-ad-attr` (hyphens) / `kntnt_ad_attr` (unde
 | Capability | `kntnt_ad_attr` |
 | DB version option | `kntnt_ad_attr_version` |
 | Settings option | `kntnt_ad_attr_settings` |
-| Cron hooks | `kntnt_ad_attr_daily_cleanup`, `kntnt_ad_attr_process_queue` |
+| Cron hooks | `kntnt_ad_attr_daily_cleanup`, `kntnt_ad_attr_process_queue`, `kntnt_ad_attr_recover_queue` |
 | REST namespace | `kntnt-ad-attribution/v1` |
 | REST CPT base | `kntnt-ad-attr-urls` |
 | All filters/actions | `kntnt_ad_attr_*` |

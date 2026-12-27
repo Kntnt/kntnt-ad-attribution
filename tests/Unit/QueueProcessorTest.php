@@ -8,6 +8,7 @@
 
 declare(strict_types=1);
 
+use Kntnt\Ad_Attribution\Logger;
 use Kntnt\Ad_Attribution\Queue;
 use Kntnt\Ad_Attribution\Queue_Processor;
 use Brain\Monkey\Functions;
@@ -196,6 +197,50 @@ describe('Queue_Processor::process()', function () {
         (new Queue_Processor($queue))->process();
     });
 
+    it('schedules the next run when the next job is ready', function () {
+        $queue = Mockery::mock(Queue::class);
+        $next  = time() + 3600;
+
+        Functions\when('apply_filters')->justReturn(['r' => ['process' => fn () => true]]);
+        Functions\when('wp_next_scheduled')->justReturn(false);
+
+        $queue->shouldReceive('dequeue')->andReturn([]);
+        $queue->shouldReceive('get_status')->andReturn(['pending' => 1]);
+        $queue->shouldReceive('get_next_retry_time')->once()->andReturn($next);
+
+        Functions\expect('wp_schedule_single_event')
+            ->once()
+            ->with($next, 'kntnt_ad_attr_process_queue', [], true)
+            ->andReturn(true);
+
+        (new Queue_Processor($queue))->process();
+
+        // Explicit assertion so Pest does not flag this test as risky.
+        expect(true)->toBeTrue();
+    });
+
+    it('schedules the next run now when a job is already ready', function () {
+        $queue = Mockery::mock(Queue::class);
+        $now   = time();
+
+        Functions\when('apply_filters')->justReturn(['r' => ['process' => fn () => true]]);
+        Functions\when('wp_next_scheduled')->justReturn(false);
+
+        $queue->shouldReceive('dequeue')->andReturn([]);
+        $queue->shouldReceive('get_status')->andReturn(['pending' => 1]);
+        $queue->shouldReceive('get_next_retry_time')->once()->andReturn($now - 3600);
+
+        Functions\expect('wp_schedule_single_event')
+            ->once()
+            ->withArgs(fn (int $time) => $time >= $now && $time <= $now + 5)
+            ->andReturn(true);
+
+        (new Queue_Processor($queue))->process();
+
+        // Explicit assertion so Pest does not flag this test as risky.
+        expect(true)->toBeTrue();
+    });
+
 });
 
 // ─── process_single() ───
@@ -365,6 +410,179 @@ describe('Queue_Processor::schedule()', function () {
         Functions\expect('wp_schedule_single_event')->never();
 
         (new Queue_Processor($queue))->schedule();
+
+        // Explicit assertion so Pest does not flag this test as risky.
+        expect(true)->toBeTrue();
+    });
+
+    it('replaces a run that is scheduled for later', function () {
+        $queue = Mockery::mock(Queue::class);
+        $now   = time();
+        $later = $now + 21600;
+
+        Functions\when('wp_next_scheduled')->justReturn($later);
+
+        Functions\expect('wp_unschedule_event')
+            ->once()
+            ->with($later, 'kntnt_ad_attr_process_queue')
+            ->andReturn(true);
+
+        Functions\expect('wp_schedule_single_event')
+            ->once()
+            ->withArgs(fn (int $time) => $time >= $now && $time <= $now + 5)
+            ->andReturn(true);
+
+        (new Queue_Processor($queue))->schedule();
+
+        // Explicit assertion so Pest does not flag this test as risky.
+        expect(true)->toBeTrue();
+    });
+
+    it('logs a warning when WordPress refuses the event', function () {
+        $queue  = Mockery::mock(Queue::class);
+        $logger = Mockery::mock(Logger::class);
+
+        Functions\when('wp_next_scheduled')->justReturn(false);
+        Functions\expect('wp_schedule_single_event')
+            ->once()
+            ->with(Mockery::type('int'), 'kntnt_ad_attr_process_queue', [], true)
+            ->andReturn(new WP_Error('could_not_set', 'The cron event list could not be saved.'));
+
+        $logger->shouldReceive('warning')
+            ->once()
+            ->with('CORE', Mockery::pattern('/could not be scheduled: The cron event list could not be saved\./'));
+
+        (new Queue_Processor($queue, $logger))->schedule();
+
+        // Explicit assertion so Pest does not flag this test as risky.
+        expect(true)->toBeTrue();
+    });
+
+});
+
+// ─── recover() ───
+
+describe('Queue_Processor::recover()', function () {
+
+    it('processes ready jobs and logs a warning when no run is scheduled', function () {
+        $queue     = Mockery::mock(Queue::class);
+        $logger    = Mockery::mock(Logger::class);
+        $processed = [];
+
+        Functions\when('apply_filters')->justReturn([
+            'r' => [
+                'process' => function (array $payload) use (&$processed) {
+                    $processed[] = $payload;
+                    return true;
+                },
+            ],
+        ]);
+        Functions\when('wp_next_scheduled')->justReturn(false);
+
+        $queue->shouldReceive('count_ready')->once()->andReturn(1);
+        $queue->shouldReceive('dequeue')->once()->andReturn([
+            (object) ['id' => 77, 'reporter' => 'r', 'payload' => ['key' => 'val']],
+        ]);
+        $queue->shouldReceive('complete')->once()->with(77);
+        $queue->shouldReceive('get_status')->once()->andReturn(['pending' => 0]);
+        $logger->shouldReceive('warning')->once()->with('CORE', Mockery::pattern('/1 job\(s\) were ready/'));
+
+        (new Queue_Processor($queue, $logger))->recover();
+
+        expect($processed)->toBe([['key' => 'val']]);
+    });
+
+    it('processes ready jobs when the scheduled run is still ahead', function () {
+        $queue = Mockery::mock(Queue::class);
+
+        Functions\when('apply_filters')->justReturn(['r' => ['process' => fn () => true]]);
+        Functions\when('wp_next_scheduled')->justReturn(time() + 43200);
+
+        $queue->shouldReceive('count_ready')->once()->andReturn(1);
+        $queue->shouldReceive('dequeue')->once()->andReturn([
+            (object) ['id' => 5, 'reporter' => 'r', 'payload' => []],
+        ]);
+        $queue->shouldReceive('complete')->once()->with(5);
+        $queue->shouldReceive('get_status')->once()->andReturn(['pending' => 0]);
+
+        (new Queue_Processor($queue))->recover();
+
+        // Explicit assertion so Pest does not flag this test as risky.
+        expect(true)->toBeTrue();
+    });
+
+    it('leaves the queue to a run that is already due', function () {
+        $queue  = Mockery::mock(Queue::class);
+        $logger = Mockery::mock(Logger::class);
+
+        Functions\when('apply_filters')->justReturn(['r' => ['process' => fn () => true]]);
+        Functions\when('wp_next_scheduled')->justReturn(time() - 5);
+
+        $queue->shouldNotReceive('dequeue');
+        $logger->shouldNotReceive('warning');
+
+        (new Queue_Processor($queue, $logger))->recover();
+
+        // Explicit assertion so Pest does not flag this test as risky.
+        expect(true)->toBeTrue();
+    });
+
+    it('does nothing when no job is ready', function () {
+        $queue  = Mockery::mock(Queue::class);
+        $logger = Mockery::mock(Logger::class);
+
+        Functions\when('apply_filters')->justReturn(['r' => ['process' => fn () => true]]);
+        Functions\when('wp_next_scheduled')->justReturn(false);
+
+        $queue->shouldReceive('count_ready')->once()->andReturn(0);
+        $queue->shouldNotReceive('dequeue');
+        $logger->shouldNotReceive('warning');
+
+        (new Queue_Processor($queue, $logger))->recover();
+
+        // Explicit assertion so Pest does not flag this test as risky.
+        expect(true)->toBeTrue();
+    });
+
+    it('stays silent when no reporters are registered', function () {
+        $queue  = Mockery::mock(Queue::class);
+        $logger = Mockery::mock(Logger::class);
+
+        Functions\when('apply_filters')->justReturn([]);
+
+        $queue->shouldNotReceive('count_ready');
+        $queue->shouldNotReceive('dequeue');
+        $logger->shouldNotReceive('warning');
+
+        (new Queue_Processor($queue, $logger))->recover();
+
+        // Explicit assertion so Pest does not flag this test as risky.
+        expect(true)->toBeTrue();
+    });
+
+});
+
+// ─── ensure_recovery_scheduled() ───
+
+describe('Queue_Processor::ensure_recovery_scheduled()', function () {
+
+    it('schedules the hourly event when it is missing', function () {
+        Functions\expect('wp_next_scheduled')->once()->with('kntnt_ad_attr_recover_queue')->andReturn(false);
+        Functions\expect('wp_schedule_event')
+            ->once()
+            ->with(Mockery::type('int'), 'hourly', 'kntnt_ad_attr_recover_queue');
+
+        (new Queue_Processor(Mockery::mock(Queue::class)))->ensure_recovery_scheduled();
+
+        // Explicit assertion so Pest does not flag this test as risky.
+        expect(true)->toBeTrue();
+    });
+
+    it('leaves an existing event alone', function () {
+        Functions\expect('wp_next_scheduled')->once()->with('kntnt_ad_attr_recover_queue')->andReturn(1700000000);
+        Functions\expect('wp_schedule_event')->never();
+
+        (new Queue_Processor(Mockery::mock(Queue::class)))->ensure_recovery_scheduled();
 
         // Explicit assertion so Pest does not flag this test as risky.
         expect(true)->toBeTrue();

@@ -37,6 +37,29 @@ if (!defined('HOUR_IN_SECONDS')) {
     define('HOUR_IN_SECONDS', 3600);
 }
 
+// ─── WP_Error stub ───
+
+if (!class_exists('WP_Error')) {
+
+    /**
+     * Minimal WP_Error stub: one code with one message.
+     */
+    class WP_Error {
+
+        public function __construct(private string $code = '', private string $message = '') {}
+
+        public function get_error_code(): string {
+            return $this->code;
+        }
+
+        public function get_error_message(): string {
+            return $this->message;
+        }
+
+    }
+
+}
+
 // ─── WP_List_Table stub ───
 
 if (!class_exists('WP_List_Table')) {

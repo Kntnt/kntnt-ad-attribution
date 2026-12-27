@@ -162,6 +162,32 @@ describe('Queue::dequeue()', function () {
 
 });
 
+// ─── count_ready() ───
+
+describe('Queue::count_ready()', function () {
+
+    it('counts pending jobs whose retry_after and not_before have passed', function () {
+        $wpdb = TestFactory::wpdb();
+        $GLOBALS['wpdb'] = $wpdb;
+
+        $settings = Mockery::mock(Settings::class)->shouldIgnoreMissing();
+
+        $wpdb->shouldReceive('get_var')
+            ->once()
+            ->withArgs(function (string $sql) {
+                expect($sql)->toContain('COUNT(*)');
+                expect($sql)->toContain("status = 'pending'");
+                expect($sql)->toContain('retry_after IS NULL OR retry_after <= UTC_TIMESTAMP()');
+                expect($sql)->toContain('not_before IS NULL OR not_before <= UTC_TIMESTAMP()');
+                return true;
+            })
+            ->andReturn('3');
+
+        expect((new Queue($settings))->count_ready())->toBe(3);
+    });
+
+});
+
 // ─── complete() ───
 
 describe('Queue::complete()', function () {
@@ -542,7 +568,7 @@ describe('Queue::get_active_jobs()', function () {
 
 describe('Queue::get_next_retry_time()', function () {
 
-    it('returns null when no pending jobs with future times', function () {
+    it('returns null when there are no pending jobs', function () {
         $wpdb = TestFactory::wpdb();
         $GLOBALS['wpdb'] = $wpdb;
 
@@ -555,7 +581,7 @@ describe('Queue::get_next_retry_time()', function () {
         expect($result)->toBeNull();
     });
 
-    it('considers both retry_after and not_before in the SQL', function () {
+    it('takes the later of retry_after and not_before for each pending job', function () {
         $wpdb = TestFactory::wpdb();
         $GLOBALS['wpdb'] = $wpdb;
 
@@ -564,9 +590,14 @@ describe('Queue::get_next_retry_time()', function () {
         $wpdb->shouldReceive('get_var')
             ->once()
             ->withArgs(function (string $sql) {
-                expect($sql)->toContain('COALESCE(retry_after');
-                expect($sql)->toContain('COALESCE(not_before');
-                expect($sql)->toContain('LEAST');
+                expect($sql)->toContain('MIN(GREATEST(');
+                expect($sql)->toContain('COALESCE(retry_after, created_at)');
+                expect($sql)->toContain('COALESCE(not_before, created_at)');
+                expect($sql)->toContain("status = 'pending'");
+
+                // Jobs that are ready now must count too, or a later job
+                // decides when the next run is.
+                expect($sql)->not->toContain('UTC_TIMESTAMP()');
                 return true;
             })
             ->andReturn('2026-01-15 12:00:00');

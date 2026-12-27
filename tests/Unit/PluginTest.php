@@ -106,7 +106,7 @@ describe('Plugin::deactivate()', function () {
         unset($GLOBALS['wpdb']);
     });
 
-    it('clears both cron hooks', function () {
+    it('clears all cron hooks', function () {
         $wpdb = \Tests\Helpers\TestFactory::wpdb();
         $GLOBALS['wpdb'] = $wpdb;
 
@@ -120,6 +120,10 @@ describe('Plugin::deactivate()', function () {
         Functions\expect('wp_clear_scheduled_hook')
             ->once()
             ->with('kntnt_ad_attr_process_queue');
+
+        Functions\expect('wp_clear_scheduled_hook')
+            ->once()
+            ->with('kntnt_ad_attr_recover_queue');
 
         Functions\expect('flush_rewrite_rules')->once();
 

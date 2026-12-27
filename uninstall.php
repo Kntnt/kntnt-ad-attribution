@@ -59,6 +59,7 @@ $wpdb->query(
 // Remove scheduled cron jobs.
 wp_clear_scheduled_hook( 'kntnt_ad_attr_daily_cleanup' );
 wp_clear_scheduled_hook( 'kntnt_ad_attr_process_queue' );
+wp_clear_scheduled_hook( 'kntnt_ad_attr_recover_queue' );
 
 // Remove the diagnostic log directory and its contents.
 $log_dir = wp_upload_dir()['basedir'] . '/kntnt-ad-attribution';

@@ -12,7 +12,7 @@ All machine-readable names use `kntnt-ad-attr` (hyphens) / `kntnt_ad_attr` (unde
 | Capability | `kntnt_ad_attr` |
 | DB version option | `kntnt_ad_attr_version` |
 | Settings option | `kntnt_ad_attr_settings` |
-| Cron hooks | `kntnt_ad_attr_daily_cleanup`, `kntnt_ad_attr_process_queue` |
+| Cron hooks | `kntnt_ad_attr_daily_cleanup`, `kntnt_ad_attr_process_queue`, `kntnt_ad_attr_recover_queue` |
 | REST namespace | `kntnt-ad-attribution/v1` |
 | REST CPT base | `kntnt-ad-attr-urls` |
 | All filters/actions | `kntnt_ad_attr_*` |
@@ -167,7 +167,7 @@ Before v1.10.0 the table held one row per `(hash, platform)`, overwritten by eve
 
 ### Report Queue — Custom Table
 
-The `kntnt_ad_attr_queue` table provides an asynchronous job queue for conversion reporting via registered reporters. Jobs are enqueued during conversion handling and processed by `Queue_Processor` via a cron event.
+The `kntnt_ad_attr_queue` table provides an asynchronous job queue for conversion reporting via registered reporters. Jobs are enqueued during conversion handling and processed by `Queue_Processor` via a cron event, `kntnt_ad_attr_process_queue`. An hourly event, `kntnt_ad_attr_recover_queue`, processes ready jobs if that event is lost (see [Queue Recovery](conversion-handling.md#queue-recovery)).
 
 ```sql
 CREATE TABLE {prefix}kntnt_ad_attr_queue (
